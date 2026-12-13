@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import * as db from './db.js';
 import { compressPhoto, blobToDataURL, dataURLToBlob } from './image.js';
 import { parseBackup } from './backup.js';
+import { catalogPhoto, cutoutEnabled, setCutoutEnabled } from './cutout.js';
 import { aiEnabled, aiProvider, providerName, analyzePiece, generateOutfitAI, getApiKey, setApiKey, testKey } from './ai.js';
 import { completeLook, sanitizeLook, localText, isLookComplete } from './stylist.js';
 import { CATEGORIES, CATEGORY_FILTERS, STYLES, SEASONS, OCCASIONS, currentSeason } from './constants.js';
@@ -489,7 +490,31 @@ function SideSwitch({ side, setSide, backMissing }) {
   );
 }
 
-function PhotoSides({ frontUrl, backUrl, side, setSide, onPickBack, onPickFront, overlay, backHint }) {
+// Compress, then (if on) remove the background so the photo looks like a catalog shot.
+// Keeps the original so she can switch back. onStep shows progress text.
+async function preparePhoto(file, onShow, onStep) {
+  const { blob, color } = await compressPhoto(file);
+  const original = { blob, url: URL.createObjectURL(blob) };
+  onShow?.({ ...original, other: null, cut: false });
+  if (!cutoutEnabled()) return { photo: { ...original, other: null, cut: false }, color };
+  try {
+    onStep?.('Removendo o fundo…');
+    const res = await catalogPhoto(blob, onStep);
+    if (!res) return { photo: { ...original, other: null, cut: false }, color, note: 'Não achei a peça com clareza para tirar o fundo. Mantive a foto original.' };
+    const cut = { blob: res.blob, url: URL.createObjectURL(res.blob) };
+    return { photo: { ...cut, other: original, cut: true }, color: res.color };
+  } catch (e) {
+    console.warn('cutout failed', e);
+    return { photo: { ...original, other: null, cut: false }, color, note: 'Não consegui tirar o fundo desta foto. Mantive a original.' };
+  } finally {
+    onStep?.('');
+  }
+}
+
+const swapPhoto = (p) => (p?.other ? { ...p.other, other: { blob: p.blob, url: p.url }, cut: !p.cut } : p);
+const revokePhoto = (p) => { if (p) { URL.revokeObjectURL(p.url); if (p.other) URL.revokeObjectURL(p.other.url); } };
+
+function PhotoSides({ frontUrl, backUrl, side, setSide, onPickBack, onPickFront, overlay, backHint, extra }) {
   const backRef = useRef();
   const frontRef = useRef();
   const pick = (ref) => ref.current?.click();
@@ -516,10 +541,15 @@ function PhotoSides({ frontUrl, backUrl, side, setSide, onPickBack, onPickFront,
         )}
         {overlay}
       </div>
-      {((showingBack && backUrl && onPickBack) || (!showingBack && frontUrl && onPickFront)) && (
-        <button class="link photo-replace" onClick={() => pick(showingBack ? backRef : frontRef)}>
-          Trocar foto {showingBack ? 'das costas' : 'da frente'}
-        </button>
+      {(((showingBack && backUrl && onPickBack) || (!showingBack && frontUrl && onPickFront)) || extra) && (
+        <div class="photo-links">
+          {extra}
+          {((showingBack && backUrl && onPickBack) || (!showingBack && frontUrl && onPickFront)) && (
+            <button class="link photo-replace" onClick={() => pick(showingBack ? backRef : frontRef)}>
+              Trocar foto {showingBack ? 'das costas' : 'da frente'}
+            </button>
+          )}
+        </div>
       )}
       <input ref={backRef} type="file" accept="image/*" hidden onChange={onFile((f) => onPickBack?.(f))} />
       <input ref={frontRef} type="file" accept="image/*" hidden onChange={onFile((f) => onPickFront?.(f))} />
@@ -544,15 +574,23 @@ function ReviewScreen({ file, index, total, onSave, onSkip, onClose, notify }) {
       return next;
     });
 
+  const [step, setStep] = useState('');
+  const photoRef = useRef(null);
+  const backRef2 = useRef(null);
+  useEffect(() => { photoRef.current = photo; }, [photo]);
+  useEffect(() => { backRef2.current = back; }, [back]);
+  useEffect(() => () => { revokePhoto(photoRef.current); revokePhoto(backRef2.current); }, []);
+
   useEffect(() => {
     let alive = true;
-    let url;
     (async () => {
       try {
-        const { blob, color } = await compressPhoto(file);
-        url = URL.createObjectURL(blob);
-        if (!alive) return;
-        setPhoto({ blob, url });
+        const { photo: ready, color, note: cutNote } = await preparePhoto(file,
+          (p) => alive && setPhoto(p), (t) => alive && setStep(t));
+        if (!alive) return revokePhoto(ready);
+        setPhoto(ready);
+        if (cutNote) notify(cutNote);
+        const blob = ready.blob;
         const base = {
           name: '', category: 'top', colorName: color.name, colorHex: color.hex, pattern: 'liso', details: '',
           styles: ['casual'], seasons: ['summer', 'mid_season'], occasions: ['casual'],
@@ -576,20 +614,21 @@ function ReviewScreen({ file, index, total, onSave, onSkip, onClose, notify }) {
         onSkip();
       }
     })();
-    return () => { alive = false; if (url) URL.revokeObjectURL(url); };
+    return () => { alive = false; };
   }, [file]);
 
-  useEffect(() => () => back && URL.revokeObjectURL(back.url), [back]);
-
   const pickBack = async (f) => {
-    let blob;
+    let ready;
+    setSide('back');
     try {
-      ({ blob } = await compressPhoto(f));
+      const out = await preparePhoto(f, (p) => setBack(p), setStep);
+      ready = out.photo;
+      if (out.note) notify(out.note);
     } catch (e) {
       return notify(e.message);
     }
-    setBack({ blob, url: URL.createObjectURL(blob) });
-    setSide('back');
+    setBack(ready);
+    const blob = ready.blob;
     if (!aiEnabled() || !photo) return;
     // look again with both sides
     setStatus('analyzing');
@@ -639,9 +678,14 @@ function ReviewScreen({ file, index, total, onSave, onSkip, onClose, notify }) {
       <div class="screen-body">
         <PhotoSides frontUrl={photo?.url} backUrl={back?.url} side={side} setSide={setSide}
           onPickBack={pickBack}
-          overlay={status === 'analyzing' && (
+          extra={!step && (side === 'back' ? back : photo)?.other && (
+            <button class="link" onClick={() => (side === 'back' ? setBack(swapPhoto) : setPhoto(swapPhoto))}>
+              {(side === 'back' ? back : photo).cut ? 'Usar foto original' : 'Usar sem fundo'}
+            </button>
+          )}
+          overlay={(step || status === 'analyzing') && (
             <div class="photo-overlay" role="status"><span class="pulse"><IconSparkle /></span>
-              {back ? 'Olhando frente e costas…' : 'Analisando a peça…'}</div>
+              {step || (back ? 'Olhando frente e costas…' : 'Analisando a peça…')}</div>
           )} />
         {form && status !== 'loading' && !(status === 'analyzing' && !back) && (
           <>
@@ -660,7 +704,7 @@ function ReviewScreen({ file, index, total, onSave, onSkip, onClose, notify }) {
       {form && status !== 'loading' && !(status === 'analyzing' && !back) && (
         <div class="actionbar">
           <button class="btn ghost" onClick={discard}>Descartar</button>
-          <button class="btn primary grow" disabled={saving || status === 'analyzing'} onClick={save}>
+          <button class="btn primary grow" disabled={saving || status === 'analyzing' || !!step} onClick={save}>
             {saving ? 'Salvando…' : total > 1 && index + 1 < total ? 'Salvar e próxima' : 'Salvar peça'}
           </button>
         </div>
@@ -684,10 +728,17 @@ function ItemScreen({ item, onClose, onSave, onUpdatePhoto, onDelete, onBuildAro
     onSave({ ...item, ...form, name: form.name.trim() });
   };
   const [looking, setLooking] = useState(false);
+  const [step, setStep] = useState('');
   const replace = (key, msg) => async (f) => {
-    const { blob } = await compressPhoto(f);
-    let next = { ...item, [key]: blob, updatedAt: Date.now() };
-    await onUpdatePhoto(next, msg);
+    let out;
+    try {
+      out = await preparePhoto(f, null, setStep);
+    } catch (e) {
+      return alert(e.message);
+    }
+    revokePhoto(out.photo); // the item keeps the blob; the screen uses its own URLs
+    let next = { ...item, [key]: out.photo.blob, updatedAt: Date.now() };
+    await onUpdatePhoto(next, out.note || msg);
     if (!aiEnabled()) return;
     // the AI re-reads both sides and notes the details (other fields stay as they are)
     setLooking(true);
@@ -703,6 +754,20 @@ function ItemScreen({ item, onClose, onSave, onUpdatePhoto, onDelete, onBuildAro
     }
     setLooking(false);
   };
+  const removeBg = async () => {
+    const key = side === 'back' ? 'imageBack' : 'image';
+    setStep('Removendo o fundo…');
+    try {
+      const res = await catalogPhoto(item[key], setStep);
+      if (!res) return alert('Não achei a peça com clareza para tirar o fundo.');
+      await onUpdatePhoto({ ...item, [key]: res.blob, updatedAt: Date.now() }, 'Fundo removido');
+    } catch (e) {
+      console.warn(e);
+      alert('Não consegui tirar o fundo desta foto.');
+    } finally {
+      setStep('');
+    }
+  };
   return (
     <div class="screen">
       <div class="topbar">
@@ -716,8 +781,11 @@ function ItemScreen({ item, onClose, onSave, onUpdatePhoto, onDelete, onBuildAro
           side={side} setSide={setSide}
           onPickBack={replace('imageBack', item.imageBack ? 'Foto das costas trocada' : 'Foto das costas adicionada')}
           onPickFront={replace('image', 'Foto da frente trocada')}
-          overlay={looking && (
-            <div class="photo-overlay" role="status"><span class="pulse"><IconSparkle /></span>Olhando frente e costas…</div>
+          extra={!step && !looking && (side === 'front' || item.imageBack) && (
+            <button class="link" onClick={removeBg}>Remover fundo</button>
+          )}
+          overlay={(step || looking) && (
+            <div class="photo-overlay" role="status"><span class="pulse"><IconSparkle /></span>{step || 'Olhando frente e costas…'}</div>
           )} />
         <p class="stat">
           {item.timesWorn ? `Usada ${item.timesWorn} ${item.timesWorn === 1 ? 'vez' : 'vezes'}` : 'Ainda não usada em um look'}
@@ -835,6 +903,7 @@ function SettingsTab({ items, outfits, reload, notify }) {
   const [testing, setTesting] = useState(false);
   const [busy, setBusy] = useState(false);
   const importRef = useRef();
+  const [cutout, setCutout] = useState(cutoutEnabled());
   const enabled = !!getApiKey();
   const detected = aiProvider(key.trim());
 
@@ -942,6 +1011,19 @@ function SettingsTab({ items, outfits, reload, notify }) {
           <p class="muted">Também funciona com a chave do Claude (console.anthropic.com), que começa com sk-ant-.</p>
           <p class="muted">A chave fica guardada só neste celular. Dica: defina um limite de gastos mensal no próprio site.</p>
         </details>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h3>Fotos de catálogo</h3>
+          <label class="switch">
+            <input type="checkbox" role="switch" checked={cutout}
+              onChange={(e) => { setCutoutEnabled(e.target.checked); setCutout(e.target.checked); }} />
+            <span aria-hidden="true" />
+            <span class="sr-only">Remover fundo automaticamente</span>
+          </label>
+        </div>
+        <p class="muted">Remove o fundo de cada foto nova e deixa a peça centralizada, como num catálogo. Tudo acontece no próprio iPhone; as fotos não saem do celular. Na primeira vez, o app baixa o removedor (cerca de 55 MB, melhor no Wi-Fi).</p>
       </section>
 
       <section class="panel">

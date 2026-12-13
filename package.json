@@ -3,8 +3,8 @@
   "version": "1.0.0",
   "description": "",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "dev": "node scripts/copy-bg-assets.mjs && vite",
+    "build": "node scripts/copy-bg-assets.mjs && vite build",
     "preview": "vite preview"
   },
   "keywords": [],
@@ -12,6 +12,8 @@
   "license": "ISC",
   "dependencies": {
     "@anthropic-ai/sdk": "^1.20.0",
+    "@imgly/background-removal": "1.4.5",
+    "@imgly/background-removal-data": "1.4.5",
     "@vercel/functions": "^4.0.0",
     "openai": "^7.74.0",
     "preact": "^11.3.0"

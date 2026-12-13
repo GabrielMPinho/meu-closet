@@ -274,3 +274,15 @@ h1, h2, h3 { margin: 0; font-weight: 500; }
 :focus-visible { outline: 2.5px solid var(--accent); outline-offset: 2px; }
 ::selection { background: var(--accent-soft); color: var(--ink); }
 input { caret-color: var(--accent); }
+
+/* Catalog photos */
+.photo-links { display: flex; justify-content: center; gap: 22px; flex-wrap: wrap; }
+.photo-links .link { min-height: 44px; }
+.switch { position: relative; display: inline-flex; width: 51px; height: 31px; flex: none; cursor: pointer; }
+.switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+.switch span[aria-hidden] { position: absolute; inset: 0; border-radius: 16px; background: #d9d2c8; transition: background .2s; }
+.switch span[aria-hidden]::after { content: ''; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 14px; background: #fff; box-shadow: 0 2px 4px rgba(0,0,0,.18); transition: transform .2s cubic-bezier(.16, 1, .3, 1); }
+.switch input:checked + span[aria-hidden] { background: var(--ink); }
+.switch input:checked + span[aria-hidden]::after { transform: translateX(20px); }
+.switch input:focus-visible + span[aria-hidden] { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
