@@ -29,7 +29,8 @@ Guarda-roupa inteligente com stylist de IA. É um app web (PWA) que se instala n
 Em **Ajustes**, use **Fazer backup** para salvar um arquivo com todas as peças e looks. Use **Restaurar** para recuperar no mesmo ou em outro aparelho.
 
 ## Segurança
-- **Sem servidor:** fotos, looks e chave ficam só no aparelho. O link público abre um app vazio para qualquer outra pessoa.
+- **Protegido por senha** (`middleware.js`): o servidor da Vercel só entrega o app depois da senha certa. A senha fica na variável de ambiente `APP_PASSWORD` da Vercel (nunca no código). Sem ela configurada, o site fica bloqueado. Trocar a senha desconecta todos os aparelhos.
+- **Sem banco de dados:** fotos, looks e chave ficam só no aparelho.
 - **Chave da IA:** salva só no aparelho e enviada apenas para `api.openai.com` ou `api.anthropic.com`. Nunca entra no backup.
 - **Cabeçalhos de segurança** (`vercel.json`): Content-Security-Policy restrita (só scripts do próprio app; conexões só com a OpenAI e a Anthropic), anti-clickjacking, HSTS, `nosniff` e `no-referrer`.
 - **Backup validado** (`src/backup.js`): só campos conhecidos e fotos embutidas no arquivo são aceitos; o resto é descartado.
@@ -69,6 +70,7 @@ src/
   styles.css     estilos
 public/          manifest, service worker e ícones
 vercel.json      cabeçalhos de segurança
+middleware.js    senha de acesso (Vercel Routing Middleware)
 ```
 
 ### Deploy (Vercel)
@@ -78,5 +80,6 @@ Configuração na Vercel (detectada sozinha):
 - Framework: **Vite**
 - Build command: `npm run build`
 - Output directory: `dist`
+- Environment Variable: `APP_PASSWORD` (Production) com a senha do app. Depois de criar ou trocar, faça **Redeploy**.
 
 Depois de publicar, o app atualiza sozinho no iPhone na próxima vez que for aberto com internet.
