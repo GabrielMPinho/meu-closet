@@ -59,9 +59,14 @@ export function blobToDataURL(blob) {
   });
 }
 
+// Decodes locally (no fetch), so a backup can never point the app at a remote URL.
 export async function dataURLToBlob(dataURL) {
-  const res = await fetch(dataURL);
-  return res.blob();
+  const m = /^data:(image\/[a-z+.-]+);base64,(.*)$/i.exec(dataURL);
+  if (!m) throw new Error('not an image data URL');
+  const bin = atob(m[2]);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Blob([bytes], { type: m[1] });
 }
 
 // ---- Local color guess (used when the AI is off) ----

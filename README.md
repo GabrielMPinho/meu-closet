@@ -26,7 +26,14 @@ Guarda-roupa inteligente com stylist de IA. É um app web (PWA) que se instala n
 > Nunca coloque a chave no código, em commits ou em mensagens. Ela fica guardada só no aparelho.
 
 ## Backup
-Em **Ajustes**, use **Exportar backup** para salvar um arquivo com todas as peças e looks. Use **Importar backup** para restaurar no mesmo ou em outro aparelho.
+Em **Ajustes**, use **Fazer backup** para salvar um arquivo com todas as peças e looks. Use **Restaurar** para recuperar no mesmo ou em outro aparelho.
+
+## Segurança
+- **Sem servidor:** fotos, looks e chave ficam só no aparelho. O link público abre um app vazio para qualquer outra pessoa.
+- **Chave da IA:** salva só no aparelho e enviada apenas para `api.openai.com` ou `api.anthropic.com`. Nunca entra no backup.
+- **Cabeçalhos de segurança** (`vercel.json`): Content-Security-Policy restrita (só scripts do próprio app; conexões só com a OpenAI e a Anthropic), anti-clickjacking, HSTS, `nosniff` e `no-referrer`.
+- **Backup validado** (`src/backup.js`): só campos conhecidos e fotos embutidas no arquivo são aceitos; o resto é descartado.
+- **Recomendado na conta da OpenAI:** criar uma chave só para este app e definir um limite de gasto mensal baixo.
 
 ## Para desenvolvedores
 
@@ -55,11 +62,13 @@ src/
   ai.js          chamadas à IA (ChatGPT/Claude), prompts e schemas
   stylist.js     stylist local (regras) e validação dos looks da IA
   db.js          IndexedDB + ajustes
+  backup.js      validação do arquivo de backup
   image.js       compressão de fotos e detecção de cor
   constants.js   categorias, estilos, estações e ocasiões
   icons.jsx      ícones SVG
   styles.css     estilos
 public/          manifest, service worker e ícones
+vercel.json      cabeçalhos de segurança
 ```
 
 ### Deploy (Vercel)

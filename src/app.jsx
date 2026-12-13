@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import * as db from './db.js';
 import { compressPhoto, blobToDataURL, dataURLToBlob } from './image.js';
+import { parseBackup } from './backup.js';
 import { aiEnabled, aiProvider, providerName, analyzePiece, generateOutfitAI, getApiKey, setApiKey, testKey } from './ai.js';
 import { completeLook, sanitizeLook, localText, isLookComplete } from './stylist.js';
 import { CATEGORIES, CATEGORY_FILTERS, STYLES, SEASONS, OCCASIONS, currentSeason } from './constants.js';
@@ -887,8 +888,7 @@ function SettingsTab({ items, outfits, reload, notify }) {
     if (!f) return;
     setBusy(true);
     try {
-      const data = JSON.parse(await f.text());
-      if (data.app !== 'meu-closet') throw new Error();
+      const data = await parseBackup(f);
       for (const i of data.items) {
         await db.put('items', {
           ...i,
@@ -896,9 +896,9 @@ function SettingsTab({ items, outfits, reload, notify }) {
           imageBack: i.imageBack ? await dataURLToBlob(i.imageBack) : null,
         });
       }
-      for (const o of data.outfits || []) await db.put('outfits', o);
+      for (const o of data.outfits) await db.put('outfits', o);
       await reload();
-      notify(`Backup restaurado: ${data.items.length} peças.`);
+      notify(`Backup restaurado: ${data.items.length} peças.` + (data.skipped ? ` ${data.skipped} ${data.skipped === 1 ? 'ignorada por estar' : 'ignoradas por estarem'} com defeito.` : ''));
     } catch {
       notify('Esse arquivo não é um backup válido do Meu Closet.');
     } finally {
