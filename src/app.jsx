@@ -6,20 +6,26 @@ import { completeLook, sanitizeLook, localText, isLookComplete } from './stylist
 import { CATEGORIES, CATEGORY_FILTERS, STYLES, SEASONS, OCCASIONS, currentSeason } from './constants.js';
 import {
   IconSparkle, IconHanger, IconHeart, IconSettings, IconPlus, IconBack, IconRefresh,
-  IconLock, IconCheck, IconTrash, IconX, IconCamera,
+  IconLock, IconCheck, IconTrash, IconX, IconCamera, IconGlass, IconBriefcase, IconGem, IconFlip,
 } from './icons.jsx';
+
+const OCCASION_ICONS = { casual: IconGlass, work: IconBriefcase, event: IconGem };
 
 // ---------- image urls ----------
 const urlCache = new Map();
-function imgUrl(item) {
-  const k = item.id + ':' + (item.updatedAt || item.createdAt);
+/** side: 'front' | 'back'. Falls back to the front photo when there is no back. */
+function imgUrl(item, side = 'front') {
+  const useBack = side === 'back' && item.imageBack;
+  const k = item.id + ':' + (useBack ? 'b' : 'f') + ':' + (item.updatedAt || item.createdAt);
   let u = urlCache.get(k);
   if (!u) {
-    u = URL.createObjectURL(item.image);
+    u = URL.createObjectURL(useBack ? item.imageBack : item.image);
     urlCache.set(k, u);
   }
   return u;
 }
+const CLOTHING = new Set(['top', 'bottom', 'one_piece', 'outerwear']);
+const needsBack = (item) => CLOTHING.has(item.category) && !item.imageBack;
 
 const SLOT_ORDER = ['outerwear', 'top', 'one_piece', 'bottom', 'shoes', 'accessory'];
 const sortLook = (list) => [...list].sort((a, b) => SLOT_ORDER.indexOf(a.category) - SLOT_ORDER.indexOf(b.category));
@@ -129,7 +135,7 @@ export function App() {
     await db.put('outfits', next);
     await reload();
     setScreen((s) => (s?.outfit?.id === outfit.id ? { ...s, outfit: next } : s));
-    notify(next.favorite ? 'Look salvo nos favoritos ♥' : 'Removido dos favoritos');
+    notify(next.favorite ? 'Look salvo nos favoritos' : 'Removido dos favoritos');
   };
 
   const wearOutfit = async (outfit) => {
@@ -142,7 +148,7 @@ export function App() {
     await db.put('outfits', next);
     await reload();
     setScreen((s) => (s?.outfit?.id === outfit.id ? { ...s, outfit: next } : s));
-    notify('Anotado! Você vai arrasar hoje ✨');
+    notify('Anotado! Você vai arrasar hoje.');
   };
 
   const buildAround = (item) => {
@@ -197,7 +203,7 @@ export function App() {
           total={screen.files.length} notify={notify}
           onSave={async (item) => {
             await saveItem(item);
-            notify('Peça salva no armário ✓');
+            notify('Peça salva no armário');
             next();
           }}
           onSkip={next} onClose={() => setScreen(null)} />
@@ -205,6 +211,7 @@ export function App() {
       {screen?.name === 'item' && itemMap.get(screen.id) && (
         <ItemScreen item={itemMap.get(screen.id)} onClose={() => setScreen(null)}
           onSave={async (it) => { await saveItem(it); notify('Alterações salvas'); setScreen(null); }}
+          onUpdatePhoto={async (it, msg) => { await saveItem(it); notify(msg); }}
           onDelete={async (it) => { await deleteItem(it); notify('Peça excluída'); setScreen(null); }}
           onBuildAround={buildAround} />
       )}
@@ -215,7 +222,9 @@ export function App() {
           onFavorite={toggleFavorite} onWear={wearOutfit} />
       )}
 
-      {toast && <div class="toast" key={toast.id}>{toast.text}</div>}
+      {toast && (
+        <div class="toast" key={toast.id} role="status" onClick={() => setToast(null)}>{toast.text}</div>
+      )}
     </div>
   );
 
@@ -225,12 +234,11 @@ export function App() {
 }
 
 // =====================================================================
-function PageHeader({ kicker, title, children }) {
+function PageHeader({ title, sub }) {
   return (
     <header class="page-header">
-      {kicker && <p class="kicker">{kicker}</p>}
       <h1>{title}</h1>
-      {children}
+      {sub && <p class="subtitle">{sub}</p>}
     </header>
   );
 }
@@ -251,10 +259,10 @@ function LooksTab({ items, itemMap, locked, onUnlock, onClearLocks, onGenerate, 
   const recent = outfits.slice(-6).reverse().filter((o) => o.itemIds.some((id) => itemMap.has(id)));
   return (
     <>
-      <PageHeader kicker={`${greeting()} ✦ ${SEASONS[currentSeason()]}`} title="O que vamos vestir hoje?" />
+      <PageHeader title="O que vamos vestir hoje?" sub={`${greeting()}! Escolha a ocasião e a stylist monta o look pensando no ${SEASONS[currentSeason()].toLowerCase()}.`} />
 
       {items.length === 0 && (
-        <Empty title="Seu armário está vazio" text="Fotografe algumas peças (parte de cima, de baixo e sapatos) e a stylist começa a montar looks para você."
+        <Empty title="Seu armário está vazio" text="Fotografe a frente e as costas de algumas peças (parte de cima, de baixo e sapatos) e a stylist começa a montar looks para você."
           action="Adicionar primeira peça" onAction={onAdd} />
       )}
 
@@ -278,16 +286,19 @@ function LooksTab({ items, itemMap, locked, onUnlock, onClearLocks, onGenerate, 
 
       {items.length > 0 && (
         <section class="occasions">
-          {Object.entries(OCCASIONS).map(([k, o], i) => (
+          {Object.entries(OCCASIONS).map(([k, o]) => {
+            const Icon = OCCASION_ICONS[k];
+            return (
             <button key={k} class="occasion" style={{ '--tone': o.tone }} onClick={() => onGenerate(k)}>
-              <span class="occ-num">0{i + 1}</span>
+              <span class="occ-icon"><Icon width="22" height="22" /></span>
               <span class="occ-text">
                 <strong>{o.label}</strong>
                 <small>{o.sub}</small>
               </span>
               <span class="occ-go"><IconSparkle width="20" height="20" /></span>
             </button>
-          ))}
+            );
+          })}
         </section>
       )}
 
@@ -321,11 +332,12 @@ function Collage({ ids, itemMap }) {
 function ClosetTab({ items, onAdd, onOpen }) {
   const [filter, setFilter] = useState('all');
   const shown = filter === 'all' ? items : items.filter((i) => i.category === filter);
+  const missing = items.filter(needsBack).length;
   return (
     <>
-      <PageHeader kicker={`${items.length} ${items.length === 1 ? 'peça' : 'peças'}`} title="Meu armário" />
+      <PageHeader title="Meu armário" sub={items.length ? `${items.length} ${items.length === 1 ? 'peça' : 'peças'}${missing ? ` · ${missing} sem foto das costas` : ''}` : null} />
       {items.length === 0 ? (
-        <Empty title="Nada por aqui ainda" text="Tire uma foto da peça num fundo liso ou escolha da galeria. A IA identifica tipo, cor e estilo para você."
+        <Empty title="Nada por aqui ainda" text="Estenda a peça num fundo liso, com boa luz, e fotografe a frente e depois as costas. A IA identifica tipo, cor e estilo para você."
           action="Adicionar peça" onAction={onAdd} />
       ) : (
         <>
@@ -345,7 +357,10 @@ function ClosetTab({ items, onAdd, onOpen }) {
             <div class="masonry">
               {shown.map((it) => (
                 <button key={it.id} class="card" onClick={() => onOpen(it)}>
-                  <img src={imgUrl(it)} alt={it.name} loading="lazy" />
+                  <span class="card-photo">
+                    <img src={imgUrl(it)} alt={it.name} loading="lazy" />
+                    {needsBack(it) && <span class="card-flag">Falta costas</span>}
+                  </span>
                   <span class="card-meta">
                     <i class="dot" style={{ background: it.colorHex }} />
                     {it.name}
@@ -365,7 +380,7 @@ function FavoritesTab({ outfits, itemMap, onOpen }) {
   const favs = outfits.filter((o) => o.favorite).reverse();
   return (
     <>
-      <PageHeader kicker="Looks salvos" title="Favoritos" />
+      <PageHeader title="Favoritos" sub={favs.length ? `${favs.length} ${favs.length === 1 ? 'look salvo' : 'looks salvos'}` : null} />
       {favs.length === 0 ? (
         <div class="empty">
           <div class="empty-icon"><IconHeart width="32" height="32" /></div>
@@ -454,9 +469,63 @@ function formErrors(form) {
   return null;
 }
 
+// ---------- Front / back photo viewer ----------
+function SideSwitch({ side, setSide, backMissing }) {
+  return (
+    <div class="seg" role="tablist" aria-label="Lado da peça">
+      {[['front', 'Frente'], ['back', 'Costas']].map(([k, label]) => (
+        <button key={k} role="tab" aria-selected={side === k} class={side === k ? 'on' : ''} onClick={() => setSide(k)}>
+          {label}
+          {k === 'back' && backMissing && <i class="seg-dot" aria-label="falta foto" />}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function PhotoSides({ frontUrl, backUrl, side, setSide, onPickBack, onPickFront, overlay, backHint }) {
+  const backRef = useRef();
+  const frontRef = useRef();
+  const pick = (ref) => ref.current?.click();
+  const onFile = (cb) => (e) => {
+    const f = e.target.files?.[0];
+    e.target.value = '';
+    if (f) cb(f);
+  };
+  const showingBack = side === 'back';
+  return (
+    <div class="photo-sides">
+      <SideSwitch side={side} setSide={setSide} backMissing={!backUrl} />
+      <div class="photo">
+        {showingBack && !backUrl ? (
+          <button class="photo-empty" onClick={() => pick(backRef)}>
+            <span class="photo-empty-icon"><IconCamera width="28" height="28" /></span>
+            <strong>Adicionar foto das costas</strong>
+            <small>{backHint || 'Vire a peça do avesso e fotografe no mesmo fundo.'}</small>
+          </button>
+        ) : (showingBack ? backUrl : frontUrl) ? (
+          <img src={showingBack ? backUrl : frontUrl} alt={showingBack ? 'Costas da peça' : 'Frente da peça'} />
+        ) : (
+          <div class="shimmer" />
+        )}
+        {overlay}
+      </div>
+      {((showingBack && backUrl && onPickBack) || (!showingBack && frontUrl && onPickFront)) && (
+        <button class="link photo-replace" onClick={() => pick(showingBack ? backRef : frontRef)}>
+          Trocar foto {showingBack ? 'das costas' : 'da frente'}
+        </button>
+      )}
+      <input ref={backRef} type="file" accept="image/*" hidden onChange={onFile((f) => onPickBack?.(f))} />
+      <input ref={frontRef} type="file" accept="image/*" hidden onChange={onFile((f) => onPickFront?.(f))} />
+    </div>
+  );
+}
+
 // ---------- Review (new piece) ----------
 function ReviewScreen({ file, index, total, onSave, onSkip, onClose, notify }) {
   const [photo, setPhoto] = useState(null); // {blob,url}
+  const [back, setBack] = useState(null); // {blob,url}
+  const [side, setSide] = useState('front');
   const [form, setForm] = useState(null);
   const [status, setStatus] = useState('loading'); // loading | analyzing | ready
   const [note, setNote] = useState('');
@@ -497,40 +566,70 @@ function ReviewScreen({ file, index, total, onSave, onSkip, onClose, notify }) {
     return () => { alive = false; if (url) URL.revokeObjectURL(url); };
   }, [file]);
 
+  useEffect(() => () => back && URL.revokeObjectURL(back.url), [back]);
+
+  const pickBack = async (f) => {
+    try {
+      const { blob } = await compressPhoto(f);
+      setBack({ blob, url: URL.createObjectURL(blob) });
+      setSide('back');
+    } catch (e) {
+      notify(e.message);
+    }
+  };
+
+  const isClothing = form && CLOTHING.has(form.category);
   const save = async () => {
     const err = formErrors(form);
     if (err) return notify(err);
+    if (isClothing && !back && !confirm('Salvar sem a foto das costas? Você pode adicionar depois.')) {
+      setSide('back');
+      return;
+    }
     setSaving(true);
     await onSave({
-      id: db.uid(), createdAt: Date.now(), image: photo.blob, ...form, name: form.name.trim(),
-      timesWorn: 0, lastWornAt: null,
+      id: db.uid(), createdAt: Date.now(), image: photo.blob, imageBack: back?.blob || null,
+      ...form, name: form.name.trim(), timesWorn: 0, lastWornAt: null,
     });
+  };
+  const discard = () => {
+    if (confirm('Descartar esta foto?')) onSkip();
+  };
+  const close = () => {
+    const left = total - index;
+    if (confirm(left > 1 ? `Sair? As ${left} fotos que faltam não serão salvas.` : 'Sair sem salvar esta peça?')) onClose();
   };
 
   return (
     <div class="screen">
       <div class="topbar">
-        <button class="icon-btn" onClick={onClose} aria-label="Fechar"><IconX /></button>
+        <button class="icon-btn" onClick={close} aria-label="Fechar"><IconX /></button>
         <span class="topbar-title">{total > 1 ? `Nova peça ${index + 1} de ${total}` : 'Nova peça'}</span>
         <span class="icon-btn ghost" />
       </div>
       <div class="screen-body">
-        <div class="photo">
-          {photo ? <img src={photo.url} alt="" /> : <div class="shimmer" />}
-          {status === 'analyzing' && (
+        <PhotoSides frontUrl={photo?.url} backUrl={back?.url} side={side} setSide={setSide}
+          onPickBack={pickBack}
+          overlay={status === 'analyzing' && side === 'front' && (
             <div class="photo-overlay"><span class="pulse"><IconSparkle /></span>Analisando a peça…</div>
-          )}
-        </div>
+          )} />
         {status === 'ready' && form && (
           <>
-            {note && <p class="note">{note}</p>}
+            {isClothing && !back ? (
+              <button class="note action" onClick={() => setSide('back')}>
+                <IconFlip width="20" height="20" />
+                <span><b>Falta a foto das costas.</b> Toque em “Costas” acima para fotografar.</span>
+              </button>
+            ) : (
+              note && <p class="note">{note}</p>
+            )}
             <ItemForm form={form} setForm={setForm} />
           </>
         )}
       </div>
       {status === 'ready' && form && (
         <div class="actionbar">
-          <button class="btn ghost" onClick={onSkip}>Descartar</button>
+          <button class="btn ghost" onClick={discard}>Descartar</button>
           <button class="btn primary grow" disabled={saving} onClick={save}>
             {saving ? 'Salvando…' : total > 1 && index + 1 < total ? 'Salvar e próxima' : 'Salvar peça'}
           </button>
@@ -541,19 +640,22 @@ function ReviewScreen({ file, index, total, onSave, onSkip, onClose, notify }) {
 }
 
 // ---------- Item detail ----------
-function ItemScreen({ item, onClose, onSave, onDelete, onBuildAround }) {
-  const [form, setForm] = useState({
-    name: item.name, category: item.category, colorName: item.colorName, colorHex: item.colorHex,
-    pattern: item.pattern || '', styles: item.styles, seasons: item.seasons, occasions: item.occasions,
+function ItemScreen({ item, onClose, onSave, onUpdatePhoto, onDelete, onBuildAround }) {
+  const pickFields = (it) => ({
+    name: it.name, category: it.category, colorName: it.colorName, colorHex: it.colorHex,
+    pattern: it.pattern || '', styles: it.styles, seasons: it.seasons, occasions: it.occasions,
   });
-  const dirty = JSON.stringify(form) !== JSON.stringify({
-    name: item.name, category: item.category, colorName: item.colorName, colorHex: item.colorHex,
-    pattern: item.pattern || '', styles: item.styles, seasons: item.seasons, occasions: item.occasions,
-  });
+  const [form, setForm] = useState(pickFields(item));
+  const [side, setSide] = useState('front');
+  const dirty = JSON.stringify(form) !== JSON.stringify(pickFields(item));
   const save = () => {
     const err = formErrors(form);
     if (err) return alert(err);
-    onSave({ ...item, ...form, name: form.name.trim(), updatedAt: item.updatedAt || item.createdAt });
+    onSave({ ...item, ...form, name: form.name.trim() });
+  };
+  const replace = (key, msg) => async (f) => {
+    const { blob } = await compressPhoto(f);
+    await onUpdatePhoto({ ...item, [key]: blob, updatedAt: Date.now() }, msg);
   };
   return (
     <div class="screen">
@@ -564,7 +666,10 @@ function ItemScreen({ item, onClose, onSave, onDelete, onBuildAround }) {
           onClick={() => confirm('Excluir esta peça do armário?') && onDelete(item)}><IconTrash /></button>
       </div>
       <div class="screen-body">
-        <div class="photo"><img src={imgUrl(item)} alt={item.name} /></div>
+        <PhotoSides frontUrl={imgUrl(item, 'front')} backUrl={item.imageBack ? imgUrl(item, 'back') : null}
+          side={side} setSide={setSide}
+          onPickBack={replace('imageBack', item.imageBack ? 'Foto das costas trocada' : 'Foto das costas adicionada')}
+          onPickFront={replace('image', 'Foto da frente trocada')} />
         <p class="stat">
           {item.timesWorn ? `Usada ${item.timesWorn} ${item.timesWorn === 1 ? 'vez' : 'vezes'}` : 'Ainda não usada em um look'}
         </p>
@@ -584,10 +689,20 @@ function ItemScreen({ item, onClose, onSave, onDelete, onBuildAround }) {
 }
 
 // ---------- Result ----------
+const WAIT_LINES = ['Olhando seu armário…', 'Combinando cores e texturas…', 'Pensando na ocasião…', 'Escrevendo a dica da stylist…'];
+
 function ResultScreen({ screen, itemMap, locked, onToggleLock, onClose, onRegenerate, onFavorite, onWear }) {
   const { occasion, outfit, loading } = screen;
+  const [side, setSide] = useState('front');
+  const [wait, setWait] = useState(0);
+  useEffect(() => {
+    if (!loading) return;
+    setWait(0);
+    const t = setInterval(() => setWait((w) => (w + 1) % WAIT_LINES.length), 2600);
+    return () => clearInterval(t);
+  }, [loading]);
   const pieces = outfit ? sortLook(outfit.itemIds.map((id) => itemMap.get(id)).filter(Boolean)) : [];
-  const big = new Set(['top', 'bottom', 'one_piece', 'outerwear']);
+  const anyMissing = pieces.some(needsBack);
   return (
     <div class="screen">
       <div class="topbar">
@@ -595,25 +710,37 @@ function ResultScreen({ screen, itemMap, locked, onToggleLock, onClose, onRegene
         <span class="topbar-title">{OCCASIONS[occasion].label}</span>
         <span class="icon-btn ghost" />
       </div>
-      <div class="screen-body">
+      <div class="screen-body has-float">
         {loading || !outfit ? (
-          <div class="loading-look">
+          <div class="loading-look" aria-busy="true">
             <div class="look-grid">
-              <div class="tile big shimmer" /><div class="tile shimmer" />
-              <div class="tile big shimmer" /><div class="tile shimmer" />
+              <div class="tile big shimmer" /><div class="tile big shimmer" />
+              <div class="tile shimmer" /><div class="tile shimmer" />
             </div>
-            <p class="loading-text"><span class="pulse"><IconSparkle /></span>Sua stylist está montando o look…</p>
+            <p class="loading-text" role="status"><span class="pulse"><IconSparkle /></span>{WAIT_LINES[wait]}</p>
           </div>
         ) : (
           <>
             <h2 class="look-title">{outfit.title}</h2>
-            <div class="look-grid">
-              {pieces.map((it) => {
+            <div class={'look-grid' + (side === 'back' ? ' show-back' : '')}>
+              {pieces.map((it, i) => {
                 const isLocked = locked.includes(it.id);
+                const missingBack = needsBack(it);
                 return (
-                  <button key={it.id} class={'tile' + (big.has(it.category) ? ' big' : '') + (isLocked ? ' locked' : '')}
-                    onClick={() => onToggleLock(it.id)} aria-label={(isLocked ? 'Destravar ' : 'Travar ') + it.name}>
-                    <img src={imgUrl(it)} alt="" />
+                  <button key={it.id} class={'tile flip' + (CLOTHING.has(it.category) ? ' big' : '') + (isLocked ? ' locked' : '')}
+                    style={{ '--i': i }} onClick={() => onToggleLock(it.id)}
+                    aria-label={`${isLocked ? 'Destravar' : 'Travar'} ${it.name}`} aria-pressed={isLocked}>
+                    <span class="flip-inner">
+                      <span class="face front">
+                        <img class="face-bg" src={imgUrl(it, 'front')} alt="" aria-hidden="true" />
+                        <img src={imgUrl(it, 'front')} alt="" />
+                      </span>
+                      <span class={'face back' + (missingBack ? ' missing' : '')}>
+                        <img class="face-bg" src={imgUrl(it, 'back')} alt="" aria-hidden="true" />
+                        <img src={imgUrl(it, 'back')} alt="" />
+                        {missingBack && <span class="face-note">Sem foto das costas</span>}
+                      </span>
+                    </span>
                     <span class="lock-badge"><IconLock open={!isLocked} width="15" height="15" /></span>
                     <span class="tile-name">{it.name}</span>
                   </button>
@@ -629,17 +756,24 @@ function ResultScreen({ screen, itemMap, locked, onToggleLock, onClose, onRegene
           </>
         )}
       </div>
+      {outfit && !loading && (
+        <div class="float-switch">
+          <SideSwitch side={side} setSide={setSide} backMissing={anyMissing} />
+        </div>
+      )}
       <div class="actionbar">
-        <button class={'round' + (outfit?.favorite ? ' on' : '')} disabled={!outfit || loading}
-          onClick={() => onFavorite(outfit)} aria-label="Favoritar">
-          <IconHeart filled={outfit?.favorite} />
+        <button class={'act' + (outfit?.favorite ? ' on' : '')} disabled={!outfit || loading}
+          onClick={() => onFavorite(outfit)} aria-pressed={!!outfit?.favorite}>
+          <span class="round"><IconHeart filled={outfit?.favorite} /></span>
+          <small>{outfit?.favorite ? 'Salvo' : 'Salvar'}</small>
         </button>
-        <button class="btn primary grow" disabled={loading} onClick={onRegenerate}>
+        <button class="btn primary grow" disabled={loading} onClick={() => { setSide('front'); onRegenerate(); }}>
           <IconRefresh width="18" height="18" /> Gerar outro
         </button>
-        <button class={'round' + (outfit?.wornAt ? ' on' : '')} disabled={!outfit || loading || !!outfit?.wornAt}
-          onClick={() => onWear(outfit)} aria-label="Vou usar este look">
-          <IconCheck />
+        <button class={'act' + (outfit?.wornAt ? ' on' : '')} disabled={!outfit || loading || !!outfit?.wornAt}
+          onClick={() => onWear(outfit)}>
+          <span class="round"><IconCheck /></span>
+          <small>{outfit?.wornAt ? 'Usado' : 'Vou usar'}</small>
         </button>
       </div>
     </div>
@@ -660,7 +794,7 @@ function SettingsTab({ items, outfits, reload, notify }) {
     setTesting(true);
     try {
       await testKey();
-      notify('Tudo certo! A IA está ativada ✨');
+      notify('Tudo certo! A IA está ativada.');
     } catch (e) {
       notify(e.message);
     } finally {
@@ -673,7 +807,11 @@ function SettingsTab({ items, outfits, reload, notify }) {
     try {
       const data = {
         app: 'meu-closet', version: 1, exportedAt: new Date().toISOString(),
-        items: await Promise.all(items.map(async (i) => ({ ...i, image: await blobToDataURL(i.image) }))),
+        items: await Promise.all(items.map(async (i) => ({
+          ...i,
+          image: await blobToDataURL(i.image),
+          imageBack: i.imageBack ? await blobToDataURL(i.imageBack) : null,
+        }))),
         outfits,
       };
       const name = `meu-closet-backup-${new Date().toISOString().slice(0, 10)}.json`;
@@ -702,7 +840,13 @@ function SettingsTab({ items, outfits, reload, notify }) {
     try {
       const data = JSON.parse(await f.text());
       if (data.app !== 'meu-closet') throw new Error();
-      for (const i of data.items) await db.put('items', { ...i, image: await dataURLToBlob(i.image) });
+      for (const i of data.items) {
+        await db.put('items', {
+          ...i,
+          image: await dataURLToBlob(i.image),
+          imageBack: i.imageBack ? await dataURLToBlob(i.imageBack) : null,
+        });
+      }
       for (const o of data.outfits || []) await db.put('outfits', o);
       await reload();
       notify(`Backup restaurado: ${data.items.length} peças.`);
@@ -723,7 +867,7 @@ function SettingsTab({ items, outfits, reload, notify }) {
 
   return (
     <>
-      <PageHeader kicker="Configurações" title="Ajustes" />
+      <PageHeader title="Ajustes" />
 
       <section class="panel">
         <div class="panel-head">
@@ -763,7 +907,7 @@ function SettingsTab({ items, outfits, reload, notify }) {
         <p class="muted">{items.length} peças · {outfits.filter((o) => o.favorite).length} looks favoritos</p>
         <button class="btn danger full" onClick={wipe}>Apagar todos os dados</button>
       </section>
-      <p class="muted center small">Meu Closet · feito com carinho 💛</p>
+      <p class="muted center small">Meu Closet · feito com carinho</p>
     </>
   );
 }
