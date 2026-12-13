@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import * as db from './db.js';
 import { compressPhoto, blobToDataURL, dataURLToBlob } from './image.js';
-import { aiEnabled, analyzePiece, generateOutfitAI, getApiKey, setApiKey, testKey } from './ai.js';
+import { aiEnabled, aiProvider, providerName, analyzePiece, generateOutfitAI, getApiKey, setApiKey, testKey } from './ai.js';
 import { completeLook, sanitizeLook, localText, isLookComplete } from './stylist.js';
 import { CATEGORIES, CATEGORY_FILTERS, STYLES, SEASONS, OCCASIONS, currentSeason } from './constants.js';
 import {
@@ -447,6 +447,11 @@ function ItemForm({ form, setForm }) {
         <span>Estampa</span>
         <input value={form.pattern} placeholder="liso, listrado, floral…" onInput={(e) => set('pattern')(e.target.value)} />
       </label>
+      <label class="field">
+        <span>Detalhes (frente e costas)</span>
+        <textarea rows="2" value={form.details || ''} placeholder="Ex.: decote V na frente, costas com amarração"
+          onInput={(e) => set('details')(e.target.value)} />
+      </label>
       <div class="field">
         <span>Estilo</span>
         <Chips options={STYLES} value={form.styles} multi onChange={set('styles')} />
@@ -530,6 +535,13 @@ function ReviewScreen({ file, index, total, onSave, onSkip, onClose, notify }) {
   const [status, setStatus] = useState('loading'); // loading | analyzing | ready
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
+  const touched = useRef(new Set()); // fields she edited by hand: the AI never overwrites them
+  const setFormByUser = (fn) =>
+    setForm((prev) => {
+      const next = fn(prev);
+      for (const k of Object.keys(next)) if (next[k] !== prev[k]) touched.current.add(k);
+      return next;
+    });
 
   useEffect(() => {
     let alive = true;
@@ -541,7 +553,7 @@ function ReviewScreen({ file, index, total, onSave, onSkip, onClose, notify }) {
         if (!alive) return;
         setPhoto({ blob, url });
         const base = {
-          name: '', category: 'top', colorName: color.name, colorHex: color.hex, pattern: 'liso',
+          name: '', category: 'top', colorName: color.name, colorHex: color.hex, pattern: 'liso', details: '',
           styles: ['casual'], seasons: ['summer', 'mid_season'], occasions: ['casual'],
         };
         if (!aiEnabled()) {
@@ -569,13 +581,29 @@ function ReviewScreen({ file, index, total, onSave, onSkip, onClose, notify }) {
   useEffect(() => () => back && URL.revokeObjectURL(back.url), [back]);
 
   const pickBack = async (f) => {
+    let blob;
     try {
-      const { blob } = await compressPhoto(f);
-      setBack({ blob, url: URL.createObjectURL(blob) });
-      setSide('back');
+      ({ blob } = await compressPhoto(f));
     } catch (e) {
-      notify(e.message);
+      return notify(e.message);
     }
+    setBack({ blob, url: URL.createObjectURL(blob) });
+    setSide('back');
+    if (!aiEnabled() || !photo) return;
+    // look again with both sides
+    setStatus('analyzing');
+    try {
+      const ai = await analyzePiece(photo.blob, blob);
+      setForm((prev) => {
+        const next = { ...prev };
+        for (const [k, v] of Object.entries(ai)) if (!touched.current.has(k)) next[k] = v;
+        return next;
+      });
+      setNote('A IA olhou a frente e as costas. Confira os detalhes.');
+    } catch (e) {
+      setNote(e.message);
+    }
+    setStatus('ready');
   };
 
   const isClothing = form && CLOTHING.has(form.category);
@@ -610,10 +638,11 @@ function ReviewScreen({ file, index, total, onSave, onSkip, onClose, notify }) {
       <div class="screen-body">
         <PhotoSides frontUrl={photo?.url} backUrl={back?.url} side={side} setSide={setSide}
           onPickBack={pickBack}
-          overlay={status === 'analyzing' && side === 'front' && (
-            <div class="photo-overlay"><span class="pulse"><IconSparkle /></span>Analisando a peça…</div>
+          overlay={status === 'analyzing' && (
+            <div class="photo-overlay" role="status"><span class="pulse"><IconSparkle /></span>
+              {back ? 'Olhando frente e costas…' : 'Analisando a peça…'}</div>
           )} />
-        {status === 'ready' && form && (
+        {form && status !== 'loading' && !(status === 'analyzing' && !back) && (
           <>
             {isClothing && !back ? (
               <button class="note action" onClick={() => setSide('back')}>
@@ -623,14 +652,14 @@ function ReviewScreen({ file, index, total, onSave, onSkip, onClose, notify }) {
             ) : (
               note && <p class="note">{note}</p>
             )}
-            <ItemForm form={form} setForm={setForm} />
+            <ItemForm form={form} setForm={setFormByUser} />
           </>
         )}
       </div>
-      {status === 'ready' && form && (
+      {form && status !== 'loading' && !(status === 'analyzing' && !back) && (
         <div class="actionbar">
           <button class="btn ghost" onClick={discard}>Descartar</button>
-          <button class="btn primary grow" disabled={saving} onClick={save}>
+          <button class="btn primary grow" disabled={saving || status === 'analyzing'} onClick={save}>
             {saving ? 'Salvando…' : total > 1 && index + 1 < total ? 'Salvar e próxima' : 'Salvar peça'}
           </button>
         </div>
@@ -643,7 +672,7 @@ function ReviewScreen({ file, index, total, onSave, onSkip, onClose, notify }) {
 function ItemScreen({ item, onClose, onSave, onUpdatePhoto, onDelete, onBuildAround }) {
   const pickFields = (it) => ({
     name: it.name, category: it.category, colorName: it.colorName, colorHex: it.colorHex,
-    pattern: it.pattern || '', styles: it.styles, seasons: it.seasons, occasions: it.occasions,
+    pattern: it.pattern || '', details: it.details || '', styles: it.styles, seasons: it.seasons, occasions: it.occasions,
   });
   const [form, setForm] = useState(pickFields(item));
   const [side, setSide] = useState('front');
@@ -653,9 +682,25 @@ function ItemScreen({ item, onClose, onSave, onUpdatePhoto, onDelete, onBuildAro
     if (err) return alert(err);
     onSave({ ...item, ...form, name: form.name.trim() });
   };
+  const [looking, setLooking] = useState(false);
   const replace = (key, msg) => async (f) => {
     const { blob } = await compressPhoto(f);
-    await onUpdatePhoto({ ...item, [key]: blob, updatedAt: Date.now() }, msg);
+    let next = { ...item, [key]: blob, updatedAt: Date.now() };
+    await onUpdatePhoto(next, msg);
+    if (!aiEnabled()) return;
+    // the AI re-reads both sides and notes the details (other fields stay as they are)
+    setLooking(true);
+    try {
+      const ai = await analyzePiece(next.image, next.imageBack);
+      if (ai.details && ai.details !== next.details) {
+        next = { ...next, details: ai.details };
+        setForm((f2) => ({ ...f2, details: ai.details }));
+        await onUpdatePhoto(next, 'A IA anotou os detalhes de frente e costas.');
+      }
+    } catch (e) {
+      alert(e.message);
+    }
+    setLooking(false);
   };
   return (
     <div class="screen">
@@ -669,7 +714,10 @@ function ItemScreen({ item, onClose, onSave, onUpdatePhoto, onDelete, onBuildAro
         <PhotoSides frontUrl={imgUrl(item, 'front')} backUrl={item.imageBack ? imgUrl(item, 'back') : null}
           side={side} setSide={setSide}
           onPickBack={replace('imageBack', item.imageBack ? 'Foto das costas trocada' : 'Foto das costas adicionada')}
-          onPickFront={replace('image', 'Foto da frente trocada')} />
+          onPickFront={replace('image', 'Foto da frente trocada')}
+          overlay={looking && (
+            <div class="photo-overlay" role="status"><span class="pulse"><IconSparkle /></span>Olhando frente e costas…</div>
+          )} />
         <p class="stat">
           {item.timesWorn ? `Usada ${item.timesWorn} ${item.timesWorn === 1 ? 'vez' : 'vezes'}` : 'Ainda não usada em um look'}
         </p>
@@ -787,6 +835,7 @@ function SettingsTab({ items, outfits, reload, notify }) {
   const [busy, setBusy] = useState(false);
   const importRef = useRef();
   const enabled = !!getApiKey();
+  const detected = aiProvider(key.trim());
 
   const saveKey = async () => {
     setApiKey(key);
@@ -872,22 +921,25 @@ function SettingsTab({ items, outfits, reload, notify }) {
       <section class="panel">
         <div class="panel-head">
           <h3>Stylist com IA</h3>
-          <span class={'badge' + (enabled ? ' ok' : '')}>{enabled ? 'Ativada' : 'Desativada'}</span>
+          <span class={'badge' + (enabled ? ' ok' : '')}>{enabled ? `Ativada · ${providerName()}` : 'Desativada'}</span>
         </div>
         <p class="muted">Com a IA, o app reconhece suas peças pela foto e cria looks com explicação. Sem ela, você preenche as peças à mão e os looks são montados por regras de combinação.</p>
         <label class="field">
-          <span>Chave da IA (Anthropic)</span>
-          <input type="password" autocomplete="off" placeholder="sk-ant-…" value={key} onInput={(e) => setKey(e.target.value)} />
+          <span>Chave da IA (ChatGPT ou Claude)</span>
+          <input type="password" autocomplete="off" autocapitalize="off" spellcheck={false} placeholder="Cole aqui a chave (começa com sk-)"
+            value={key} onInput={(e) => setKey(e.target.value)} />
+          {detected && <small class="field-hint">Chave do {providerName(detected)} reconhecida.</small>}
         </label>
         <button class="btn primary full" disabled={testing} onClick={saveKey}>{testing ? 'Testando…' : 'Salvar e testar'}</button>
         <details class="howto">
-          <summary>Como conseguir a chave (peça ajuda ao Gabriel)</summary>
+          <summary>Como conseguir a chave do ChatGPT</summary>
           <ol>
-            <li>Acesse <b>console.anthropic.com</b> e crie uma conta.</li>
+            <li>Acesse <b>platform.openai.com</b> e entre na sua conta.</li>
             <li>Em <b>Billing</b>, adicione créditos (US$ 5 já duram bastante).</li>
-            <li>Em <b>API Keys</b>, toque em <b>Create Key</b> e copie a chave.</li>
+            <li>Em <b>API keys</b>, toque em <b>Create new secret key</b> e copie a chave.</li>
             <li>Cole aqui e toque em <b>Salvar e testar</b>.</li>
           </ol>
+          <p class="muted">Também funciona com a chave do Claude (console.anthropic.com), que começa com sk-ant-.</p>
           <p class="muted">A chave fica guardada só neste celular. Dica: defina um limite de gastos mensal no próprio site.</p>
         </details>
       </section>
